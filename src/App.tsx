@@ -696,6 +696,7 @@ export default function App() {
         {/* Collapsible Properties & Descriptors Inspector */}
         {inspectorOpen && (
           <PropertiesPanel
+            molecule={molecule}
             properties={properties}
             smiles={smiles}
             displaySettings={displaySettings}
