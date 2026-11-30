@@ -1,8 +1,10 @@
 import {
+  AtomLabelBox,
   computeAtomValenceInfo,
   findSmallRings,
+  getAtomLabelBox,
+  getBondTrimDistance,
   getDoubleBondOffsetDirection,
-  getHydrogenSide,
   isSymmetricDoubleBond,
   shouldShowAtomSymbol,
 } from './chemistry';
@@ -47,6 +49,14 @@ export function moleculeToSvgString(mol: Molecule, settings: DisplaySettings): s
   const strokeW = settings.bondThickness || 1.8;
 
   const bondElements: string[] = [];
+  const labelBoxes = new Map<string, AtomLabelBox>();
+  for (const atom of mol.atoms) {
+    if (shouldShowAtomSymbol(atom, mol.bonds, settings)) {
+      const valInfo = computeAtomValenceInfo(atom, mol.bonds);
+      const hCount = settings.showImplicitHydrogens ? valInfo.implicitH : 0;
+      labelBoxes.set(atom.id, getAtomLabelBox(atom, mol.atoms, mol.bonds, hCount));
+    }
+  }
 
   for (const bond of mol.bonds) {
     const a1 = atomMap.get(bond.from);
@@ -61,8 +71,8 @@ export function moleculeToSvgString(mol: Molecule, settings: DisplaySettings): s
     const nx = -uy;
     const ny = ux;
 
-    const trim1 = shouldShowAtomSymbol(a1, mol.bonds, settings) ? 10 : 0;
-    const trim2 = shouldShowAtomSymbol(a2, mol.bonds, settings) ? 10 : 0;
+    const trim1 = getBondTrimDistance(a1, labelBoxes.get(a1.id) ?? null, ux, uy, len);
+    const trim2 = getBondTrimDistance(a2, labelBoxes.get(a2.id) ?? null, -ux, -uy, len);
     const x1 = a1.x + ux * trim1;
     const y1 = a1.y + uy * trim1;
     const x2 = a2.x - ux * trim2;
@@ -164,13 +174,8 @@ export function moleculeToSvgString(mol: Molecule, settings: DisplaySettings): s
     const color = settings.cpkColors ? info.color : '#0F172A';
     const valInfo = computeAtomValenceInfo(atom, mol.bonds);
     const hCount = settings.showImplicitHydrogens ? valInfo.implicitH : 0;
-    const hSide = getHydrogenSide(atom, mol.atoms, mol.bonds);
+    const box = labelBoxes.get(atom.id) || getAtomLabelBox(atom, mol.atoms, mol.bonds, hCount);
 
-    let label = atom.element;
-    if (hCount > 0) {
-      const hPart = hCount === 1 ? 'H' : `H${hCount}`;
-      label = hSide === 'left' ? `${hPart}${atom.element}` : `${atom.element}${hPart}`;
-    }
     const chargeStr =
       atom.charge > 0
         ? atom.charge === 1
@@ -182,12 +187,33 @@ export function moleculeToSvgString(mol: Molecule, settings: DisplaySettings): s
             : `${Math.abs(atom.charge)}−`
           : '';
 
+    const isVerticalH = hCount > 0 && (box.placement === 'top' || box.placement === 'bottom');
+    const isLeftH = hCount > 0 && box.placement === 'left';
+    const isRightH = hCount > 0 && box.placement === 'right';
+    const mainAnchor = isLeftH ? 'end' : isRightH ? 'start' : 'middle';
+    const mainX = isLeftH
+      ? atom.x + box.elHalfW
+      : isRightH
+        ? atom.x - box.elHalfW
+        : atom.x;
+
+    const hPart = hCount > 1 ? `H<tspan dy="3" font-size="9.5">${hCount}</tspan><tspan dy="-3"></tspan>` : hCount === 1 ? 'H' : '';
+    const mainContent = `${isLeftH ? hPart : ''}${escapeXml(atom.element)}${isRightH ? hPart : ''}${
+      chargeStr ? `<tspan dy="-5" font-size="9.5">${escapeXml(chargeStr)}</tspan>` : ''
+    }`;
+
     atomElements.push(
-      `<circle cx="${atom.x.toFixed(2)}" cy="${atom.y.toFixed(2)}" r="9" fill="#FFFFFF" />`
+      `<rect x="${(box.minX + 1.5).toFixed(2)}" y="${(box.minY + 1.5).toFixed(2)}" width="${Math.max(4, box.maxX - box.minX - 3).toFixed(2)}" height="${Math.max(4, box.maxY - box.minY - 3).toFixed(2)}" rx="4" fill="#FFFFFF" />`
     );
     atomElements.push(
-      `<text x="${atom.x.toFixed(2)}" y="${(atom.y + 4.8).toFixed(2)}" text-anchor="middle" font-family="IBM Plex Sans, Arial, sans-serif" font-size="13.5" font-weight="600" fill="${color}">${escapeXml(label)}${chargeStr ? `<tspan dy="-5" font-size="9.5">${escapeXml(chargeStr)}</tspan>` : ''}</text>`
+      `<text x="${mainX.toFixed(2)}" y="${(atom.y + 4.8).toFixed(2)}" text-anchor="${mainAnchor}" font-family="IBM Plex Sans, Arial, sans-serif" font-size="13.5" font-weight="600" fill="${color}">${mainContent}</text>`
     );
+    if (isVerticalH) {
+      const hy = atom.y + 4.8 + (box.placement === 'top' ? -12.2 : 12.2);
+      atomElements.push(
+        `<text x="${atom.x.toFixed(2)}" y="${hy.toFixed(2)}" text-anchor="middle" font-family="IBM Plex Sans, Arial, sans-serif" font-size="13.5" font-weight="600" fill="${color}">${hPart}</text>`
+      );
+    }
   }
 
   return `<?xml version="1.0" encoding="UTF-8"?>

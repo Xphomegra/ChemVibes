@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Clipboard,
+  Copy,
   Crosshair,
   Download,
   Eraser,
@@ -22,7 +24,8 @@ import {
 import { computeMolecularProperties, uid } from './chem/chemistry';
 import { getElementInfo, QUICK_ELEMENTS } from './chem/elements';
 import { clean2DStructure } from './chem/layout';
-import { moleculeToSmiles } from './chem/smiles';
+import { molfileToMolecule } from './chem/molfile';
+import { moleculeToSmiles, smilesToMolecule } from './chem/smiles';
 import { TEMPLATE_PRESETS } from './chem/templates';
 import { DisplaySettings, FunctionalGroupId, Molecule, ToolCategory } from './chem/types';
 import { ChemCanvasStage } from './components/ChemCanvasStage';
@@ -137,6 +140,16 @@ export default function App() {
     open: false,
     tab: 'import',
   });
+  const [clipboardFragment, setClipboardFragment] = useState<Molecule | null>(null);
+  const pasteCountRef = useRef<number>(0);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  const showNotice = useCallback((msg: string) => {
+    setStatusNotice(msg);
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setStatusNotice(null), 2600);
+  }, []);
 
   // Center the initial molecule in the actual stage container on first mount
   const centerViewOnMolecule = useCallback(
@@ -289,6 +302,105 @@ export default function App() {
     }
   };
 
+  const handleCopySelection = useCallback(() => {
+    if (molecule.atoms.length === 0) return;
+    const useSelection = selectedAtomIds.size > 0;
+    const targetIds = useSelection
+      ? selectedAtomIds
+      : new Set(molecule.atoms.map((a) => a.id));
+
+    const copiedAtoms = molecule.atoms
+      .filter((a) => targetIds.has(a.id))
+      .map((a) => ({ ...a }));
+    const copiedBonds = molecule.bonds
+      .filter((b) => targetIds.has(b.from) && targetIds.has(b.to))
+      .map((b) => ({ ...b }));
+
+    if (copiedAtoms.length === 0) return;
+    const fragment: Molecule = { atoms: copiedAtoms, bonds: copiedBonds };
+    setClipboardFragment(fragment);
+    pasteCountRef.current = 0;
+
+    try {
+      const fragSmiles = moleculeToSmiles(fragment);
+      if (fragSmiles && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(fragSmiles);
+      }
+    } catch {
+      // Ignore clipboard permission restrictions
+    }
+
+    showNotice(
+      useSelection
+        ? `Copied ${copiedAtoms.length} atom${copiedAtoms.length > 1 ? 's' : ''} — press Ctrl+V to paste`
+        : `Copied structure (${copiedAtoms.length} atoms) — press Ctrl+V to paste`
+    );
+  }, [molecule, selectedAtomIds, showNotice]);
+
+  const handleCutSelection = useCallback(() => {
+    if (selectedAtomIds.size === 0) return;
+    handleCopySelection();
+    handleDeleteSelection();
+    showNotice(`Cut ${selectedAtomIds.size} atom${selectedAtomIds.size > 1 ? 's' : ''}`);
+  }, [handleCopySelection, handleDeleteSelection, selectedAtomIds.size, showNotice]);
+
+  const handlePasteClipboard = useCallback(async () => {
+    let sourceFragment = clipboardFragment;
+
+    if (!sourceFragment || sourceFragment.atoms.length === 0) {
+      try {
+        const clipText = (await navigator.clipboard?.readText())?.trim();
+        if (clipText) {
+          if (clipText.includes('V2000')) {
+            sourceFragment = molfileToMolecule(clipText, 0, 0);
+          } else {
+            sourceFragment = smilesToMolecule(clipText, 0, 0);
+          }
+        }
+      } catch {
+        // Ignore clipboard read errors
+      }
+    }
+
+    if (!sourceFragment || sourceFragment.atoms.length === 0) {
+      showNotice('Nothing to paste — select atoms and press Ctrl+C first');
+      return;
+    }
+
+    pasteCountRef.current += 1;
+    const offset = 28 * pasteCountRef.current;
+
+    const idRemap = new Map<string, string>();
+    const newAtoms = sourceFragment.atoms.map((a) => {
+      const newId = uid('a');
+      idRemap.set(a.id, newId);
+      return {
+        ...a,
+        id: newId,
+        x: a.x + offset,
+        y: a.y + offset,
+      };
+    });
+
+    const newBonds = sourceFragment.bonds.map((b) => ({
+      ...b,
+      id: uid('b'),
+      from: idRemap.get(b.from) || b.from,
+      to: idRemap.get(b.to) || b.to,
+    }));
+
+    commitMoleculeChange(
+      {
+        atoms: [...molecule.atoms, ...newAtoms],
+        bonds: [...molecule.bonds, ...newBonds],
+      },
+      true
+    );
+    setSelectedAtomIds(new Set(newAtoms.map((a) => a.id)));
+    setActiveTool('select');
+    showNotice(`Pasted ${newAtoms.length} atom${newAtoms.length > 1 ? 's' : ''}`);
+  }, [clipboardFragment, commitMoleculeChange, molecule.atoms, molecule.bonds, showNotice]);
+
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -300,6 +412,25 @@ export default function App() {
         return;
       }
       const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 'c') {
+        const textSel = window.getSelection()?.toString();
+        if (textSel) return;
+        e.preventDefault();
+        handleCopySelection();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'x') {
+        const textSel = window.getSelection()?.toString();
+        if (textSel) return;
+        e.preventDefault();
+        handleCutSelection();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        void handlePasteClipboard();
+        return;
+      }
       if (mod && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
@@ -372,7 +503,16 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleDeleteSelection, handleRedo, handleUndo, molecule.atoms, selectedAtomIds.size]);
+  }, [
+    handleCopySelection,
+    handleCutSelection,
+    handleDeleteSelection,
+    handlePasteClipboard,
+    handleRedo,
+    handleUndo,
+    molecule.atoms,
+    selectedAtomIds.size,
+  ]);
 
   const properties = useMemo(() => computeMolecularProperties(molecule), [molecule]);
   const smiles = useMemo(() => moleculeToSmiles(molecule), [molecule]);
@@ -418,7 +558,7 @@ export default function App() {
       <header className="h-12 shrink-0 border-b border-slate-200 bg-white px-4 flex items-center justify-between gap-4">
         <div className="flex items-center gap-6">
           <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-            ChemCanvas
+            ChemVibes
           </span>
 
           <div className="flex items-center gap-1">
@@ -467,6 +607,28 @@ export default function App() {
               className="rounded p-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-35 transition-colors cursor-pointer"
             >
               <Redo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleCopySelection}
+              disabled={molecule.atoms.length === 0}
+              title={
+                selectedAtomIds.size > 0
+                  ? `Copy ${selectedAtomIds.size} selected atoms (Ctrl+C)`
+                  : 'Copy structure (Ctrl+C)'
+              }
+              className="rounded p-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-35 transition-colors cursor-pointer"
+            >
+              <Copy className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handlePasteClipboard()}
+              disabled={!clipboardFragment}
+              title="Paste copied structure (Ctrl+V)"
+              className="rounded p-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-35 transition-colors cursor-pointer"
+            >
+              <Clipboard className="w-4 h-4" />
             </button>
 
             {selectedAtomIds.size > 0 && (
@@ -711,11 +873,15 @@ export default function App() {
       {/* Bottom Precision Status Ribbon */}
       <footer className="h-7 shrink-0 border-t border-slate-200 bg-slate-50 px-4 flex items-center justify-between text-[11px] text-slate-600">
         <div className="truncate pr-4">
-          {activeTool === 'atom'
-            ? `Atom Tool (${activeElement}): ${TOOL_HINTS.atom}`
-            : activeTool === 'group'
-              ? `Group Tool (–${activeGroup}): ${TOOL_HINTS.group}`
-              : TOOL_HINTS[activeTool]}
+          {statusNotice ? (
+            <span className="font-medium text-blue-700">{statusNotice}</span>
+          ) : activeTool === 'atom' ? (
+            `Atom Tool (${activeElement}): ${TOOL_HINTS.atom}`
+          ) : activeTool === 'group' ? (
+            `Group Tool (–${activeGroup}): ${TOOL_HINTS.group}`
+          ) : (
+            TOOL_HINTS[activeTool]
+          )}
         </div>
         <div className="flex items-center gap-4 shrink-0 font-mono tabular-nums text-[11px] text-slate-500">
           <span>

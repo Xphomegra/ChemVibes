@@ -186,6 +186,127 @@ export function getHydrogenSide(atom: Atom, atoms: Atom[], bonds: Bond[]): 'left
   return sumDx > 5 ? 'left' : 'right';
 }
 
+export type HydrogenPlacement = 'left' | 'right' | 'top' | 'bottom';
+
+/**
+ * Determine optimal 4-way placement for implicit hydrogens around an atom label
+ * so that the heavy atom sits on the vertex and hydrogens avoid colliding with bonds.
+ */
+export function getHydrogenPlacement(
+  atom: Atom,
+  atoms: Atom[],
+  bonds: Bond[]
+): HydrogenPlacement {
+  const atomMap = new Map(atoms.map((a) => [a.id, a]));
+  const attached = getAtomBonds(atom.id, bonds);
+  if (attached.length === 0) return 'right';
+
+  let sumUx = 0;
+  let sumUy = 0;
+  for (const b of attached) {
+    const otherId = b.from === atom.id ? b.to : b.from;
+    const other = atomMap.get(otherId);
+    if (other) {
+      const dx = other.x - atom.x;
+      const dy = other.y - atom.y;
+      const len = Math.hypot(dx, dy) || 1;
+      sumUx += dx / len;
+      sumUy += dy / len;
+    }
+  }
+
+  // For internal atoms with >= 2 bonds (e.g., C-NH-C apex or valley), stack H vertically away from bonds
+  if (attached.length >= 2 && Math.abs(sumUy) > Math.abs(sumUx) * 1.15 && Math.abs(sumUy) > 0.35) {
+    return sumUy > 0 ? 'top' : 'bottom';
+  }
+
+  return sumUx > 0.15 ? 'left' : 'right';
+}
+
+export interface AtomLabelBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  elHalfW: number;
+  placement: HydrogenPlacement;
+}
+
+/**
+ * Compute tight world-space bounding box for a rendered atom label (including H, charge, isotope).
+ */
+export function getAtomLabelBox(
+  atom: Atom,
+  atoms: Atom[],
+  bonds: Bond[],
+  hCount: number
+): AtomLabelBox {
+  const el = atom.element;
+  const elHalfW = el.length === 1 ? 5.2 : el.length === 2 ? 8.6 : 11.5;
+  const elHalfH = 6.2;
+  const placement = getHydrogenPlacement(atom, atoms, bonds);
+
+  let minX = atom.x - elHalfW;
+  let maxX = atom.x + elHalfW;
+  let minY = atom.y - elHalfH;
+  let maxY = atom.y + elHalfH;
+
+  if (hCount > 0) {
+    const hWidth = hCount > 1 ? 14.5 : 9.5;
+    if (placement === 'right') {
+      maxX += hWidth;
+    } else if (placement === 'left') {
+      minX -= hWidth;
+    } else if (placement === 'top') {
+      minY -= 12.2;
+      if (hCount > 1) maxX = Math.max(maxX, atom.x + 8.5);
+    } else if (placement === 'bottom') {
+      maxY += 12.2;
+      if (hCount > 1) maxX = Math.max(maxX, atom.x + 8.5);
+    }
+  }
+
+  if (atom.charge !== 0) {
+    maxX += 5.5;
+    minY -= 2.0;
+  }
+  if (atom.isotope) {
+    minX -= 6.5;
+    minY -= 2.0;
+  }
+
+  const pad = 2.8;
+  return {
+    minX: minX - pad,
+    minY: minY - pad,
+    maxX: maxX + pad,
+    maxY: maxY + pad,
+    elHalfW,
+    placement,
+  };
+}
+
+/**
+ * Compute exact ray exit distance from (atom.x, atom.y) along unit direction (ux, uy)
+ * to the edge of the atom's padded label bounding box.
+ */
+export function getBondTrimDistance(
+  atom: Atom,
+  box: AtomLabelBox | null,
+  ux: number,
+  uy: number,
+  bondLen: number
+): number {
+  if (!box) return 0;
+  const tx =
+    ux > 1e-6 ? (box.maxX - atom.x) / ux : ux < -1e-6 ? (box.minX - atom.x) / ux : Infinity;
+  const ty =
+    uy > 1e-6 ? (box.maxY - atom.y) / uy : uy < -1e-6 ? (box.minY - atom.y) / uy : Infinity;
+  const dist = Math.min(tx, ty);
+  if (!Number.isFinite(dist) || dist < 0) return 0;
+  return Math.min(dist, bondLen * 0.45);
+}
+
 /**
  * Find small cycles (size 3..8) for rendering double bonds neatly inside rings.
  * Returns arrays of atom IDs forming each small ring.

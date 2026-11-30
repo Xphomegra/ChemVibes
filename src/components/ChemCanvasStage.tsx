@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AtomLabelBox,
   computeAtomValenceInfo,
   findSmallRings,
+  getAtomLabelBox,
+  getBondTrimDistance,
   getDoubleBondOffsetDirection,
-  getHydrogenSide,
   isSymmetricDoubleBond,
   shouldShowAtomSymbol,
   uid,
@@ -937,7 +939,16 @@ export const ChemCanvasStage: React.FC<ChemCanvasStageProps> = ({
           })}
 
           {/* 2. Bonds Layer */}
-          {molecule.bonds.map((bond) => {
+          {(() => {
+            const labelBoxes = new Map<string, AtomLabelBox>();
+            for (const atom of molecule.atoms) {
+              if (shouldShowAtomSymbol(atom, molecule.bonds, displaySettings)) {
+                const valInfo = computeAtomValenceInfo(atom, molecule.bonds);
+                const hCount = displaySettings.showImplicitHydrogens ? valInfo.implicitH : 0;
+                labelBoxes.set(atom.id, getAtomLabelBox(atom, molecule.atoms, molecule.bonds, hCount));
+              }
+            }
+            return molecule.bonds.map((bond) => {
             const a1 = atomMap.get(bond.from);
             const a2 = atomMap.get(bond.to);
             if (!a1 || !a2) return null;
@@ -950,8 +961,8 @@ export const ChemCanvasStage: React.FC<ChemCanvasStageProps> = ({
             const nx = -uy;
             const ny = ux;
 
-            const trim1 = shouldShowAtomSymbol(a1, molecule.bonds, displaySettings) ? 10.5 : 0;
-            const trim2 = shouldShowAtomSymbol(a2, molecule.bonds, displaySettings) ? 10.5 : 0;
+            const trim1 = getBondTrimDistance(a1, labelBoxes.get(a1.id) ?? null, ux, uy, len);
+            const trim2 = getBondTrimDistance(a2, labelBoxes.get(a2.id) ?? null, -ux, -uy, len);
             const x1 = a1.x + ux * trim1;
             const y1 = a1.y + uy * trim1;
             const x2 = a2.x - ux * trim2;
@@ -1145,7 +1156,8 @@ export const ChemCanvasStage: React.FC<ChemCanvasStageProps> = ({
                 />
               </g>
             );
-          })}
+          });
+          })()}
 
           {/* 3. Atoms Layer (Halos, Labels, Charges, Warnings) */}
           {molecule.atoms.map((atom, idx) => {
@@ -1159,7 +1171,9 @@ export const ChemCanvasStage: React.FC<ChemCanvasStageProps> = ({
             const color = displaySettings.cpkColors ? info.color : '#0F172A';
             const valInfo = computeAtomValenceInfo(atom, molecule.bonds);
             const hCount = displaySettings.showImplicitHydrogens ? valInfo.implicitH : 0;
-            const hSide = getHydrogenSide(atom, molecule.atoms, molecule.bonds);
+            const labelBox = showSym
+              ? getAtomLabelBox(atom, molecule.atoms, molecule.bonds, hCount)
+              : null;
 
             const chargeStr =
               atom.charge > 0
@@ -1171,6 +1185,23 @@ export const ChemCanvasStage: React.FC<ChemCanvasStageProps> = ({
                     ? '−'
                     : `${Math.abs(atom.charge)}−`
                   : '';
+
+            const placement = labelBox?.placement ?? 'right';
+            const elHalfW = labelBox?.elHalfW ?? 5.2;
+            const isVerticalH = hCount > 0 && (placement === 'top' || placement === 'bottom');
+            const isLeftH = hCount > 0 && placement === 'left';
+            const isRightH = hCount > 0 && placement === 'right';
+
+            const mainAnchor: 'start' | 'middle' | 'end' = isLeftH
+              ? 'end'
+              : isRightH
+                ? 'start'
+                : 'middle';
+            const mainX = isLeftH
+              ? atom.x + elHalfW
+              : isRightH
+                ? atom.x - elHalfW
+                : atom.x;
 
             return (
               <g key={atom.id}>
@@ -1214,13 +1245,21 @@ export const ChemCanvasStage: React.FC<ChemCanvasStageProps> = ({
                 )}
 
                 {/* Atom Symbol + Hydrogens + Isotope + Charge */}
-                {showSym && (
+                {showSym && labelBox && (
                   <>
-                    <circle cx={atom.x} cy={atom.y} r={9.5} fill="#FFFFFF" />
+                    <rect
+                      x={labelBox.minX + 1.5}
+                      y={labelBox.minY + 1.5}
+                      width={Math.max(4, labelBox.maxX - labelBox.minX - 3)}
+                      height={Math.max(4, labelBox.maxY - labelBox.minY - 3)}
+                      rx={4}
+                      fill="#FFFFFF"
+                      fillOpacity={0.94}
+                    />
                     <text
-                      x={atom.x}
+                      x={mainX}
                       y={atom.y + 4.8}
-                      textAnchor="middle"
+                      textAnchor={mainAnchor}
                       fontFamily="IBM Plex Sans, sans-serif"
                       fontSize="13.5"
                       fontWeight="600"
@@ -1233,7 +1272,7 @@ export const ChemCanvasStage: React.FC<ChemCanvasStageProps> = ({
                       )}
                       {atom.isotope && <tspan dy="4.5" />}
 
-                      {hCount > 0 && hSide === 'left' && (
+                      {isLeftH && (
                         <>
                           <tspan>H</tspan>
                           {hCount > 1 && (
@@ -1247,7 +1286,7 @@ export const ChemCanvasStage: React.FC<ChemCanvasStageProps> = ({
 
                       <tspan>{atom.element}</tspan>
 
-                      {hCount > 0 && hSide === 'right' && (
+                      {isRightH && (
                         <>
                           <tspan>H</tspan>
                           {hCount > 1 && (
@@ -1265,6 +1304,25 @@ export const ChemCanvasStage: React.FC<ChemCanvasStageProps> = ({
                         </tspan>
                       )}
                     </text>
+
+                    {isVerticalH && (
+                      <text
+                        x={atom.x}
+                        y={atom.y + 4.8 + (placement === 'top' ? -12.2 : 12.2)}
+                        textAnchor="middle"
+                        fontFamily="IBM Plex Sans, sans-serif"
+                        fontSize="13.5"
+                        fontWeight="600"
+                        fill={color}
+                      >
+                        <tspan>H</tspan>
+                        {hCount > 1 && (
+                          <tspan dy="3" fontSize="9.5" fontWeight="600">
+                            {hCount}
+                          </tspan>
+                        )}
+                      </text>
+                    )}
                   </>
                 )}
 

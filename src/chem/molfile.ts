@@ -13,11 +13,11 @@ function padRight(str: string, len: number): string {
 /**
  * Export a Molecule to standard MDL Molfile V2000 format.
  */
-export function moleculeToMolfile(mol: Molecule, name = 'ChemCanvas Molecule'): string {
+export function moleculeToMolfile(mol: Molecule, name = 'ChemVibes Molecule'): string {
   const { atoms, bonds } = mol;
   const lines: string[] = [];
   lines.push(name);
-  lines.push('  ChemCanvas 2D Sketcher');
+  lines.push('  ChemVibes 2D Sketcher');
   lines.push('');
 
   const atomCount = padLeft(String(atoms.length), 3);
