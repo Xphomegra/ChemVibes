@@ -359,7 +359,7 @@ export function smilesToMolecule(smilesInput: string, centerX = 400, centerY = 3
     bonds: parsedBonds.map((b) => ({ ...b, stereo: 'none' })),
   };
 
-  return clean2DStructure(rawMol);
+  return clean2DStructure(rawMol, false);
 }
 
 /**
