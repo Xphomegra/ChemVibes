@@ -1,0 +1,6 @@
+{
+  "name": "ChemCanvas",
+  "description": "Precision 2D chemical structure drawing and molecular sketching studio with live SMILES, Molfile V2000, stereo bonds, ring templates, and chemical property calculation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
